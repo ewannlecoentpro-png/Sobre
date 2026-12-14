@@ -21,6 +21,10 @@ Sobre a un petit backend Node (`server/`), sans dépendance. Il fait la connexio
 
 En dev, le backend tourne dans `npm run dev` (middleware Vite). En production : `npm run build && npm start`.
 
+## Chaînes
+
+L'onglet « Chaînes » liste tes abonnements (de A à Z, avec une recherche). Ouvrir une chaîne affiche toutes ses vidéos longues, de la plus récente à la plus ancienne : le flux « Abonnements » ne montre que la période réglée, ici on remonte dans les archives. Les vidéos arrivent par lots de 50 à mesure qu'on avance dans les pages (2 unités de quota par lot) et restent en mémoire le temps de la visite.
+
 ## Lecteur
 
 Lecteur YouTube intégré (`youtube.com/embed`, avec ta session Google du navigateur). Sobre lui parle par `postMessage` (`src/lib/embed.ts`, même protocole que l'API IFrame officielle) pour connaître l'heure de lecture et envoyer des commandes.
@@ -53,7 +57,7 @@ Le backend est nécessaire : `dist/` seul sur un hébergeur statique ne permet p
 - `server/index.ts` : serveur de production (dist/ + API)
 - `src/App.tsx` : état, chargement, mise en page
 - `src/components/` : en-tête, filtres, liste, pied, lecteur, réglages
-- `src/lib/youtube.ts` : session (via le backend), appels API, cache (abonnements 3 h, suggestions 1 jour). Chargement du flux : chaînes interrogées en parallèle, chaînes sans vidéo depuis 45 jours revérifiées toutes les 12 h seulement, détails des vidéos déjà connues réutilisés
+- `src/lib/youtube.ts` : session (via le backend), appels API, cache (abonnements 3 h, suggestions 1 jour), archives d'une chaîne (`loadChannelVideos`). Chargement du flux : chaînes interrogées en parallèle, chaînes sans vidéo depuis 45 jours revérifiées toutes les 12 h seulement, détails des vidéos déjà connues réutilisés
 - `src/lib/categories.ts` : classement automatique des vidéos
 - `src/lib/gradient.ts` : fond animé WebGL2 (repli CSS sans WebGL)
 - `src/styles.css` : jetons (couleurs, espacements, rayons, thèmes) et styles
