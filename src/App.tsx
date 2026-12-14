@@ -8,18 +8,20 @@ import { Message } from "./components/Message";
 import { Player } from "./components/Player";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { Setup } from "./components/Setup";
-import { Skeleton, VideoPage, type ListVideo } from "./components/VideoList";
+import { ChannelPage, Skeleton, VideoPage, type ListVideo } from "./components/VideoList";
 import { useLibrary } from "./hooks/useLibrary";
 import { useOnline } from "./hooks/useOnline";
 import { usePageSize } from "./hooks/usePageSize";
 import { useTheme } from "./hooks/useTheme";
 import { CAT } from "./lib/categories";
 import { describeError } from "./lib/errors";
+import { timeAgo } from "./lib/format";
 import { KEYS, store } from "./lib/storage";
 import {
   AuthError,
   consumeAuthRedirect,
   fetchSession,
+  loadChannelVideos,
   loadFeed,
   loadReco,
   login,
@@ -28,12 +30,31 @@ import {
   type Feed,
   type Reco,
   type Settings,
+  type Sub,
   type Video,
 } from "./lib/youtube";
 import { loadFeatures, tap } from "./motion";
 
 /** Erreur éventuelle renvoyée par Google au retour de connexion (lue une seule fois). */
 const AUTH_ERROR = consumeAuthRedirect();
+
+/** Entrées d'historique : « p » lecteur, « s » réglages (écrans pleins), « c » chaîne ouverte. */
+const isOverlayState = (s: unknown) => {
+  const k = (s as { sobre?: string } | null)?.sobre;
+  return k === "p" || k === "s";
+};
+/** Chaîne ouverte avant un rechargement de la page (gardée dans l'entrée d'historique). */
+const channelFromHistory = (): Sub | null => (history.state?.sobre === "c" ? (history.state.sub as Sub) : null);
+
+/** Comparaison souple pour la recherche : sans majuscules ni accents. */
+const fold = (s: string) => s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+
+interface ChannelVideos {
+  id: string;
+  items: Video[];
+  /** Jeton du lot suivant ; vide quand tout est chargé. */
+  next: string;
+}
 
 const defaultSettings = (): Settings => ({
   days: 7,
@@ -47,7 +68,13 @@ export function App() {
   const [backendDown, setBackendDown] = useState(false);
   const [settings, setSettingsState] = useState(defaultSettings);
   const [overrides, setOverrides] = useState<Record<string, string>>(() => store.get(KEYS.chcat, {}));
-  const [tab, setTab] = useState<Tab>("subs");
+  const [tab, setTab] = useState<Tab>(() => (channelFromHistory() ? "chan" : "subs"));
+  // onglet « Chaînes » : chaîne ouverte (sinon la liste des abonnements), recherche, vidéos chargées par lots
+  const [channel, setChannel] = useState<Sub | null>(channelFromHistory);
+  const [chanQuery, setChanQuery] = useState("");
+  const [chanVideos, setChanVideos] = useState<ChannelVideos | null>(null);
+  const [chanLoading, setChanLoading] = useState(false);
+  const [chanError, setChanError] = useState("");
   const [filter, setFilter] = useState("all");
   const [[page, direction], setPage] = useState<[number, number]>([0, 0]);
   const [feed, setFeed] = useState<Feed | null>(() => store.get(KEYS.feed, null));
@@ -65,6 +92,12 @@ export function App() {
 
   const busy = useRef(false);
   const pending = useRef(false);
+  const channelRef = useRef(channel);
+  channelRef.current = channel;
+  const chanCache = useRef(new Map<string, Omit<ChannelVideos, "id">>()); // le temps de la visite
+  const chanReq = useRef(0);
+  const chanKey = useRef("");
+  const chanListPage = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
   const pageCount = useRef(1);
   const touchX = useRef<number | null>(null);
@@ -158,7 +191,8 @@ export function App() {
     setError("");
     setProgress(0);
     try {
-      if (tab === "subs") {
+      if (tab === "subs" || tab === "chan") {
+        // l'onglet « Chaînes » lit la liste d'abonnements tenue à jour avec le flux
         setFeed(await loadFeed(settings, force, setProgress));
       } else {
         const r = await loadReco(settings, force);
@@ -196,20 +230,87 @@ export function App() {
     };
   }, []);
 
+  /* ---------- vidéos d'une chaîne (onglet « Chaînes ») ---------- */
+
+  /** Charge le lot suivant de la chaîne (ou repart du début avec `reset`). */
+  const loadChannel = useCallback(
+    async (sub: Sub, reset: boolean) => {
+      const prev = reset ? undefined : chanCache.current.get(sub.id);
+      if (prev && !prev.next) return;
+      const key = sub.id + "|" + (prev?.next ?? "");
+      if (chanKey.current === key) return; // ce lot est déjà demandé
+      chanKey.current = key;
+      const req = ++chanReq.current;
+      setChanLoading(true);
+      setChanError("");
+      try {
+        const r = await loadChannelVideos(sub, prev?.next);
+        if (chanReq.current !== req) return; // une autre chaîne a été ouverte entre-temps
+        const have = new Set(prev?.items.map((v) => v.id));
+        const data = { items: [...(prev?.items ?? []), ...r.items.filter((v) => !have.has(v.id))], next: r.next };
+        chanCache.current.set(sub.id, data);
+        setChanVideos({ id: sub.id, ...data });
+      } catch (e) {
+        if (chanReq.current !== req) return;
+        if (e instanceof AuthError) signOut();
+        else setChanError(describeError(e));
+      }
+      chanKey.current = "";
+      setChanLoading(false);
+    },
+    [signOut],
+  );
+
+  const channelId = tab === "chan" ? channel?.id : undefined;
+  useEffect(() => {
+    // changement de chaîne : la demande en cours (s'il y en a une) ne compte plus
+    chanReq.current++;
+    chanKey.current = "";
+    setChanLoading(false);
+    setChanError("");
+    const sub = channelRef.current;
+    if (!signedIn || !channelId || !sub) return;
+    const kept = chanCache.current.get(channelId);
+    if (kept) setChanVideos({ id: channelId, ...kept });
+    else {
+      setChanVideos(null);
+      loadChannel(sub, false);
+    }
+  }, [signedIn, channelId, loadChannel]);
+
   /* ---------- liste ---------- */
 
+  const inChannel = tab === "chan" && !!channel;
+  const chanList = tab === "chan" && !channel;
   const source = tab === "subs" ? feed : tab === "reco" ? reco : null;
-  const hideSeen = !!settings.hideSeen && tab !== "later";
+  const hideSeen = !!settings.hideSeen && tab !== "later" && tab !== "chan";
+  // les catégories ne filtrent pas l'onglet « Chaînes »
+  const activeFilter = tab === "chan" ? "all" : filter;
+  const channelItems = inChannel && chanVideos?.id === channel!.id ? chanVideos.items : null;
+
+  const channels = useMemo(() => {
+    if (tab !== "chan") return [];
+    const memos = store.get<Record<string, { last?: number }>>(KEYS.chan, {});
+    const q = fold(chanQuery.trim());
+    return (feed?.subs ?? [])
+      .filter((s) => !q || fold(s.title).includes(q))
+      .map((s) => {
+        const cat = CAT[overrides[s.id]];
+        const last = memos[s.id]?.last;
+        const when = last ? "Dernière vidéo " + timeAgo(last) : "Voir les vidéos";
+        return { id: s.id, title: s.title, color: cat?.color, meta: cat ? cat.label + " · " + when : when };
+      });
+  }, [tab, feed, chanQuery, overrides]);
 
   const videos = useMemo<ListVideo[]>(() => {
-    const items: Video[] = tab === "later" ? later : source ? source.items : [];
+    const items: Video[] = tab === "later" ? later : tab === "chan" ? (channelItems ?? []) : source ? source.items : [];
     return items
       .filter((v) => !hideSeen || !seen[v.id])
       .map((v) => ({
         ...v,
         cat: CAT[overrides[v.chId]] ? overrides[v.chId] : CAT[v.auto] ? v.auto : "autre",
       }));
-  }, [tab, later, source, overrides, hideSeen, seen]);
+  }, [tab, later, source, channelItems, overrides, hideSeen, seen]);
 
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: videos.length };
@@ -218,11 +319,12 @@ export function App() {
   }, [videos]);
 
   const filtered = useMemo(
-    () => (filter === "all" ? videos : videos.filter((v) => v.cat === filter)),
-    [videos, filter],
+    () => (activeFilter === "all" ? videos : videos.filter((v) => v.cat === activeFilter)),
+    [videos, activeFilter],
   );
 
-  const pages = Math.max(1, Math.ceil(filtered.length / perPage));
+  const total = chanList ? channels.length : filtered.length;
+  const pages = Math.max(1, Math.ceil(total / perPage));
   const current = Math.min(page, pages - 1);
   pageCount.current = pages;
 
@@ -230,6 +332,17 @@ export function App() {
     () => filtered.slice(current * perPage, current * perPage + perPage),
     [filtered, current, perPage],
   );
+  const pageChannels = useMemo(
+    () => channels.slice(current * perPage, current * perPage + perPage),
+    [channels, current, perPage],
+  );
+
+  // chaîne ouverte : le lot suivant (plus ancien) est demandé un peu avant d'arriver à la dernière page
+  const moreToLoad = inChannel && !!channelItems && !!chanVideos?.next;
+  useEffect(() => {
+    if (moreToLoad && !chanLoading && !chanError && current >= pages - 2 && channelRef.current)
+      loadChannel(channelRef.current, false);
+  }, [moreToLoad, chanLoading, chanError, current, pages, chanVideos, loadChannel]);
 
   const goPage = useCallback((delta: number) => {
     setPage(([p]) => {
@@ -239,8 +352,35 @@ export function App() {
   }, []);
 
   const changeTab = (t: Tab) => {
+    if (history.state?.sobre === "c") history.back(); // on quitte la chaîne ouverte
+    setChannel(null);
     setTab(t);
     setPage([0, 0]);
+  };
+  const openChannel = (id: string) => {
+    const sub = feed?.subs.find((s) => s.id === id);
+    if (!sub) return;
+    chanListPage.current = current;
+    // entrée d'historique : le bouton retour du téléphone / navigateur revient à la liste des chaînes
+    history.pushState({ sobre: "c", sub: { id: sub.id, title: sub.title } }, "");
+    setChannel(sub);
+    setPage([0, 1]);
+  };
+  const closeChannel = useCallback(() => {
+    if (history.state?.sobre === "c") history.back(); // popstate ferme
+    else {
+      setChannel(null);
+      setPage([chanListPage.current, -1]);
+    }
+  }, []);
+  /** « Actualiser » / « Réessayer » : selon ce qui est affiché. */
+  const refresh = () => {
+    if (!inChannel) return load(true);
+    if (chanError && channelItems?.length) return loadChannel(channel!, false); // reprend au lot manquant
+    chanCache.current.delete(channel!.id);
+    setChanVideos(null);
+    setPage([0, 0]);
+    loadChannel(channel!, true);
   };
   const changeFilter = (f: string) => {
     setFilter(f);
@@ -254,7 +394,7 @@ export function App() {
 
   const openPlayer = useCallback(
     (v: ListVideo) => {
-      if (!history.state?.sobre) history.pushState({ sobre: "p" }, "");
+      if (!isOverlayState(history.state)) history.pushState({ sobre: "p" }, "");
       setPlaying(v);
       setLastVideo(v);
       setSeenState(v.id, true);
@@ -262,11 +402,11 @@ export function App() {
     [setSeenState],
   );
   const openSettings = () => {
-    if (!history.state?.sobre) history.pushState({ sobre: "s" }, "");
+    if (!isOverlayState(history.state)) history.pushState({ sobre: "s" }, "");
     setSettingsOpen(true);
   };
   const closeOverlay = useCallback(() => {
-    if (history.state?.sobre) history.back(); // popstate ferme
+    if (isOverlayState(history.state)) history.back(); // popstate ferme
     else {
       setPlaying(null);
       setSettingsOpen(false);
@@ -277,6 +417,18 @@ export function App() {
     const onPop = () => {
       setPlaying(null);
       setSettingsOpen(false);
+      const st = history.state;
+      if (st?.sobre === "c") {
+        // retour du lecteur vers la chaîne, ou « suivant » du navigateur vers une chaîne
+        if (channelRef.current?.id !== st.sub.id) {
+          setChannel(st.sub);
+          setTab("chan");
+          setPage([0, 1]);
+        }
+      } else if (!isOverlayState(st) && channelRef.current) {
+        setChannel(null);
+        setPage([chanListPage.current, -1]);
+      }
     };
     addEventListener("popstate", onPop);
     return () => removeEventListener("popstate", onPop);
@@ -304,12 +456,13 @@ export function App() {
       if (t.tagName === "INPUT" || t.closest('[role="listbox"],[role="tablist"]')) return;
       if (e.key === "Escape") {
         if (overlayOpen) closeOverlay();
+        else if (inChannel) closeChannel();
       } else if (!overlayOpen && e.key === "ArrowLeft") goPage(-1);
       else if (!overlayOpen && e.key === "ArrowRight") goPage(1);
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
-  }, [overlayOpen, goPage, closeOverlay]);
+  }, [overlayOpen, inChannel, goPage, closeOverlay, closeChannel]);
 
   const onTouchStart = (e: TouchEvent) => {
     touchX.current = e.touches[0].clientX;
@@ -323,7 +476,10 @@ export function App() {
 
   /* ---------- textes ---------- */
 
-  const firstLoad = loading && !videos.length;
+  const listEmpty = chanList ? !feed?.subs.length : !videos.length;
+  const shownError = inChannel ? chanError : error;
+  // chaîne tout juste ouverte : ses vidéos ne sont pas encore là
+  const firstLoad = ((inChannel ? chanLoading : loading) && listEmpty) || (inChannel && !channelItems && !chanError);
   let title: ReactNode;
   let subtitle: string;
   if (!auth) {
@@ -338,6 +494,13 @@ export function App() {
   } else if (firstLoad) {
     title = heading("Un instant,", "je fais le tri.");
     subtitle = "Récupération des vidéos.";
+  } else if (inChannel) {
+    title = heading(channel!.title + ",", "toutes ses vidéos.");
+    subtitle = "De la plus récente à la plus ancienne";
+  } else if (chanList) {
+    const n = channels.length;
+    title = heading((n === 0 ? "Aucune chaîne" : n + (n > 1 ? " chaînes" : " chaîne")) + ",", "à ton rythme.");
+    subtitle = "Tes abonnements, de A à Z" + (chanQuery.trim() ? " · « " + chanQuery.trim() + " »" : "");
   } else if (tab === "later") {
     const n = filtered.length;
     title = heading((n === 0 ? "Aucune vidéo" : n + (n > 1 ? " vidéos" : " vidéo")) + ",", "à voir plus tard.");
@@ -378,12 +541,12 @@ export function App() {
         </div>
       </Message>
     );
-  } else if (error && !videos.length && tab !== "later") {
+  } else if (shownError && listEmpty && tab !== "later") {
     body = (
       <Message title="Un souci">
-        <p className="err">{error}</p>
+        <p className="err">{shownError}</p>
         <div className="field">
-          <m.button className="btn" whileTap={tap} onClick={() => load(true)}>
+          <m.button className="btn" whileTap={tap} onClick={refresh}>
             Réessayer
           </m.button>
         </div>
@@ -391,14 +554,23 @@ export function App() {
     );
   } else if (firstLoad) {
     body = <Skeleton rows={perPage} />;
+  } else if (chanList) {
+    body = channels.length ? (
+      <ChannelPage channels={pageChannels} pageKey={"chan" + current} direction={direction} onOpen={openChannel} />
+    ) : (
+      <Message title="Rien ici">
+        <p>{chanQuery.trim() ? "Aucune chaîne ne correspond." : "Aucun abonnement trouvé sur ce compte."}</p>
+      </Message>
+    );
   } else if (filtered.length) {
     body = (
       <VideoPage
         videos={pageVideos}
-        pageKey={tab + filter + current}
+        pageKey={tab + (channel?.id ?? "") + activeFilter + current}
         direction={direction}
         seen={seen}
         laterIds={laterIds}
+        hideChannel={inChannel}
         onOpen={openPlayer}
         onLater={toggleLater}
       />
@@ -407,7 +579,9 @@ export function App() {
     body = (
       <Message title="Rien ici">
         <p>
-          {filter !== "all"
+          {inChannel
+            ? "Aucune vidéo longue sur cette chaîne."
+            : filter !== "all"
             ? "Aucune vidéo dans cette catégorie."
             : tab === "later"
               ? "Touche le signet d'une vidéo pour la garder ici."
@@ -434,7 +608,11 @@ export function App() {
               laterCount={later.length}
               onSettings={configured ? openSettings : undefined}
             />
-            <Hero animKey={String(ready) + tab + filter + firstLoad} title={title} subtitle={subtitle} />
+            <Hero
+              animKey={String(ready) + tab + (channel?.id ?? "") + activeFilter + firstLoad}
+              title={title}
+              subtitle={subtitle}
+            />
             <main className="panel">
               {loading && (
                 <m.div
@@ -444,7 +622,30 @@ export function App() {
                   transition={{ duration: 0.3 }}
                 />
               )}
-              {ready && <Chips value={filter} counts={counts} onChange={changeFilter} />}
+              {ready && tab !== "chan" && <Chips value={filter} counts={counts} onChange={changeFilter} />}
+              {ready && tab === "chan" && (
+                <div className="chanbar">
+                  {channel ? (
+                    <>
+                      <m.button className="chip" whileTap={tap} onClick={closeChannel}>
+                        <span>← Chaînes</span>
+                      </m.button>
+                      <span className="chan-name">{channel.title}</span>
+                    </>
+                  ) : (
+                    <input
+                      type="search"
+                      value={chanQuery}
+                      onChange={(e) => {
+                        setChanQuery(e.target.value);
+                        setPage([0, 0]);
+                      }}
+                      placeholder="Chercher une chaîne"
+                      aria-label="Chercher une chaîne"
+                    />
+                  )}
+                </div>
+              )}
               <div
                 ref={listRef}
                 className={"list" + (ready ? "" : " bare")}
@@ -455,13 +656,14 @@ export function App() {
               </div>
               <Footer
                 active={ready}
-                loading={loading}
-                progress={progress}
-                updatedAt={source ? source.t : null}
+                loading={inChannel ? chanLoading : loading}
+                progress={inChannel ? null : progress}
+                more={moreToLoad}
+                updatedAt={source ? source.t : chanList && feed ? feed.t : null}
                 refreshable={tab !== "later"}
-                onRefresh={() => load(true)}
+                onRefresh={refresh}
                 online={online}
-                error={error}
+                error={shownError}
                 page={current}
                 pages={pages}
                 onPage={goPage}

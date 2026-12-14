@@ -391,6 +391,34 @@ button {
   font-variant-numeric: tabular-nums;
   opacity: 0.6;
 }
+/* onglet « Chaînes » : recherche, ou retour + nom de la chaîne ouverte (à la place des filtres) */
+.chanbar {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s4) var(--in-x) var(--s3);
+  flex: none;
+  min-width: 0;
+}
+.chanbar input[type="search"] {
+  flex: 1;
+  max-width: 360px;
+  height: var(--ctl-sm);
+  padding: 0 var(--s4);
+  border-radius: var(--r-full);
+  font-size: 14px;
+}
+.chanbar .chip:hover {
+  color: var(--ink);
+}
+.chan-name {
+  min-width: 0;
+  font-size: 14px;
+  color: var(--mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .list {
   flex: 1;
@@ -1264,6 +1292,14 @@ input::placeholder {
   .chip {
     height: 34px;
   }
+  .chanbar {
+    padding: var(--s3) var(--in-x) var(--s2);
+  }
+  .chanbar input[type="search"] {
+    max-width: none;
+    height: 34px;
+    font-size: 16px; /* en dessous, iOS zoome sur le champ */
+  }
   .list {
     border-radius: var(--r-md);
   }
@@ -1359,6 +1395,20 @@ input::placeholder {
   .foot .ago {
     display: none;
   }
+  /* quatre onglets sur un petit écran : largeur selon le texte, sans retour à la ligne */
+  .tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .tab {
+    flex: 1 0 auto;
+    padding: 0 6px;
+    font-size: 13px;
+    white-space: nowrap;
+  }
 }
 @media (max-height: 620px) {
   .hero p {
@@ -1377,7 +1427,8 @@ input::placeholder {
     padding-top: calc(var(--s3) + env(safe-area-inset-top));
     padding-bottom: var(--s3);
   }
-  .chips {
+  .chips,
+  .chanbar {
     padding-top: var(--s3);
     padding-bottom: var(--s2);
   }
