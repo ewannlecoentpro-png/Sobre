@@ -2,10 +2,11 @@ import { m } from "motion/react";
 import { useRef, type KeyboardEvent } from "react";
 import { spring, tap } from "../motion";
 
-export type Tab = "subs" | "reco" | "later";
+export type Tab = "subs" | "chan" | "reco" | "later";
 
 const TABS: [Tab, string][] = [
   ["subs", "Abonnements"],
+  ["chan", "Chaînes"],
   ["reco", "Suggestions"],
   ["later", "Plus tard"],
 ];

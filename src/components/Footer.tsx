@@ -5,7 +5,10 @@ import { tapRound } from "../motion";
 interface Props {
   active: boolean;
   loading: boolean;
-  progress: number;
+  /** null : avancement inconnu (pas de pourcentage affiché). */
+  progress: number | null;
+  /** D'autres vidéos restent à charger : la dernière page affichée n'est pas la fin. */
+  more?: boolean;
   updatedAt: number | null;
   /** false pour une liste locale (Plus tard) : rien à actualiser. */
   refreshable: boolean;
@@ -19,10 +22,11 @@ interface Props {
 }
 
 export function Footer(props: Props) {
-  const { active, loading, progress, updatedAt, refreshable, onRefresh, online, error, page, pages, onPage } = props;
+  const { active, loading, progress, more, updatedAt, refreshable, onRefresh, online, error, page, pages, onPage } =
+    props;
   let status = null;
   if (active && refreshable) {
-    if (loading) status = <span>Chargement… {Math.round(progress * 100)} %</span>;
+    if (loading) status = <span>Chargement…{progress == null ? "" : ` ${Math.round(progress * 100)} %`}</span>;
     else if (!online)
       status = (
         <span className="warn">
@@ -66,7 +70,7 @@ export function Footer(props: Props) {
           </m.button>
           <span className="pgn" aria-live="polite">
             {page + 1} / {pages}
-            {page === pages - 1 ? " · fin" : ""}
+            {page === pages - 1 ? (more ? " · …" : " · fin") : ""}
           </span>
           <m.button
             className="rnd"

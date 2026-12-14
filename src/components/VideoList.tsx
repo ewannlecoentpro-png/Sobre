@@ -15,11 +15,13 @@ interface RowProps {
   video: ListVideo;
   seen: boolean;
   later: boolean;
+  /** Liste d'une seule chaîne : son nom n'est pas répété sur chaque ligne. */
+  hideChannel?: boolean;
   onOpen: (v: ListVideo) => void;
   onLater: (v: ListVideo) => void;
 }
 
-const Row = memo(function Row({ video, seen, later, onOpen, onLater }: RowProps) {
+const Row = memo(function Row({ video, seen, later, hideChannel, onOpen, onLater }: RowProps) {
   const cat = CAT[video.cat]!;
   return (
     <div className={"row" + (seen ? " seen" : "")}>
@@ -38,7 +40,8 @@ const Row = memo(function Row({ video, seen, later, onOpen, onLater }: RowProps)
             <i className="dot" style={{ background: cat.color }} />
             <span className="ms">
               {seen && "Vue · "}
-              {cat.label} · {video.ch} · {formatDuration(video.dur)} · {timeAgo(Date.parse(video.date))}
+              {cat.label}
+              {hideChannel ? "" : " · " + video.ch} · {formatDuration(video.dur)} · {timeAgo(Date.parse(video.date))}
             </span>
           </span>
         </span>
@@ -65,12 +68,13 @@ interface PageProps {
   direction: number;
   seen: Record<string, number>;
   laterIds: Set<string>;
+  hideChannel?: boolean;
   onOpen: (v: ListVideo) => void;
   onLater: (v: ListVideo) => void;
 }
 
 /** Une page de vidéos ; la nouvelle page s'affiche aussitôt, avec un court glissement dans le sens de navigation. */
-export function VideoPage({ videos, pageKey, direction, seen, laterIds, onOpen, onLater }: PageProps) {
+export function VideoPage({ videos, pageKey, direction, seen, laterIds, hideChannel, onOpen, onLater }: PageProps) {
   // la première vidéo de la page est préparée d'avance dans le lecteur (un survol prend ensuite le relais)
   const first = videos[0]?.id;
   useEffect(() => {
@@ -93,9 +97,43 @@ export function VideoPage({ videos, pageKey, direction, seen, laterIds, onOpen, 
             video={v}
             seen={!!seen[v.id]}
             later={laterIds.has(v.id)}
+            hideChannel={hideChannel}
             onOpen={onOpen}
             onLater={onLater}
           />
+        ))}
+      </m.div>
+    </AnimatePresence>
+  );
+}
+
+interface ChannelPageProps {
+  channels: { id: string; title: string; meta: string; color?: string }[];
+  pageKey: string;
+  direction: number;
+  onOpen: (id: string) => void;
+}
+
+/** Une page de chaînes (onglet « Chaînes ») : même gabarit de ligne que les vidéos. */
+export function ChannelPage({ channels, pageKey, direction, onOpen }: ChannelPageProps) {
+  return (
+    <AnimatePresence custom={direction} initial={false}>
+      <m.div key={pageKey} className="pg" custom={direction} variants={pageVariants} initial="enter" animate="center">
+        {channels.map((c) => (
+          <div className="row" key={c.id}>
+            <m.button className="row-main" whileTap={rowTap} onClick={() => onOpen(c.id)}>
+              <span className="txt">
+                <span className="t">{c.title}</span>
+                <span className="m">
+                  {c.color && <i className="dot" style={{ background: c.color }} />}
+                  <span className="ms">{c.meta}</span>
+                </span>
+              </span>
+              <span className="go" aria-hidden="true">
+                →
+              </span>
+            </m.button>
+          </div>
         ))}
       </m.div>
     </AnimatePresence>
