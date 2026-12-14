@@ -26,7 +26,10 @@ export function timeAgo(ts: number): string {
   const h = Math.floor((Date.now() - ts) / 36e5);
   if (h < 1) return "à l'instant";
   if (h < 24) return `il y a ${h} h`;
-  return `il y a ${Math.floor(h / 24)} j`;
+  const d = Math.floor(h / 24);
+  if (d < 60) return `il y a ${d} j`;
+  if (d < 730) return `il y a ${Math.floor(d / 30.44)} mois`;
+  return `il y a ${Math.floor(d / 365.25)} ans`;
 }
 
 export function parseIsoDuration(iso: string | undefined): number {

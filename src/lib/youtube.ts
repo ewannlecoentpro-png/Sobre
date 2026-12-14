@@ -299,7 +299,74 @@ async function latestUploads(sub: Sub, memo: ChannelMemo): Promise<Upload[]> {
   }
 }
 
-const toVideo = (id: string, d: VideoInfo): Video => ({
+/** Un lot de vidéos d'une chaîne ; `next` (vide à la fin) se repasse tel quel pour le lot suivant. */
+export interface ChannelPage {
+  items: Video[];
+  next: string;
+}
+
+/**
+ * Vidéos d'une chaîne, de la plus récente à la plus ancienne, par lots de 50 (2 unités de quota par lot).
+ * Sert à remonter dans les archives d'un abonnement, au-delà de la période du flux.
+ */
+export async function loadChannelVideos(sub: Sub, pageToken = ""): Promise<ChannelPage> {
+  const memos = store.get<Record<string, ChannelMemo>>(KEYS.chan, {});
+  // le jeton de page n'est valable que pour sa playlist : on le garde avec son préfixe (« UULF:jeton »)
+  const cut = pageToken.indexOf(":");
+  let prefix = cut > 0 ? pageToken.slice(0, cut) : memos[sub.id]?.fb ? "UU" : "UULF";
+  let token = cut > 0 ? pageToken.slice(cut + 1) : "";
+
+  const read = () => {
+    const params: Record<string, string | number> = {
+      part: "contentDetails,snippet",
+      maxResults: 50,
+      playlistId: prefix + sub.id.slice(2),
+      fields: "nextPageToken,items(contentDetails(videoId,videoPublishedAt),snippet/publishedAt)",
+    };
+    if (token) params.pageToken = token;
+    return slot(() => api("playlistItems", params));
+  };
+
+  const items: Video[] = [];
+  // un lot peut ne contenir que des Shorts ou des directs : on avance alors d'un lot (4 au plus par appel)
+  for (let turn = 0; turn < 4 && !items.length; turn++) {
+    let r: any;
+    try {
+      r = await read();
+    } catch (e) {
+      if ((e as ApiError).status !== 404) throw e;
+      if (prefix === "UU" || token) return { items, next: "" }; // chaîne sans vidéo publique
+      // pas de playlist « vidéos longues » : on lit la playlist complète, et on le retient
+      prefix = "UU";
+      const all = store.get<Record<string, ChannelMemo>>(KEYS.chan, {});
+      (all[sub.id] ??= {}).fb = 1;
+      store.set(KEYS.chan, all);
+      try {
+        r = await read();
+      } catch (e2) {
+        if ((e2 as ApiError).status !== 404) throw e2;
+        return { items, next: "" };
+      }
+    }
+    const ups: { id: string; date: string }[] = (r.items || [])
+      .map((it: any) => ({
+        id: it.contentDetails?.videoId,
+        date: it.contentDetails?.videoPublishedAt || it.snippet?.publishedAt,
+      }))
+      .filter((u: { id?: string }) => !!u.id);
+    const info = await videoDetails(ups.map((u) => u.id));
+    for (const u of ups) {
+      const d = info[u.id]; // absente : vidéo privée ou supprimée
+      if (!d || d.live !== "none" || d.dur === 0 || (prefix === "UU" && d.dur <= 180)) continue;
+      items.push({ ...toVideo(u.id, d), date: u.date || d.date });
+    }
+    token = r.nextPageToken || "";
+    if (!token) break;
+  }
+  return { items, next: token && items.length ? prefix + ":" + token : "" };
+}
+
+const toVideo =(id: string, d: VideoInfo): Video => ({
   id,
   title: d.title,
   ch: d.ch,
